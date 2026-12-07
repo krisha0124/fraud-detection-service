@@ -1,0 +1,8 @@
+services:
+  api:
+    build: .
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment:
+      DRIFT_WINDOW: 2000
+      DRIFT_MIN_SAMPLES: 200

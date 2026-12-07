@@ -12,6 +12,30 @@ POST /score ─► pydantic validation ─► feature transform ─► XGBoost �
                                                                 └─► drift window (PSI) ◄────────────┴─► SHAP top-3 reasons
 ```
 
+## Dashboard
+
+`docker compose up --build`, then open `http://localhost:8000/`. It has four tabs:
+
+| Tab | What you can do |
+|---|---|
+| **Score a transaction** | Load a real legitimate or fraudulent transaction from the held-out data (or edit any field) and score it. You get the decision, the fraud probability against the cost-optimal threshold, and a chart of the SHAP contributions that pushed the score up or down. |
+| **Live monitor** | Stream sample transactions through `/score/batch` at 5–60 per second. Watch the decision feed, frauds caught, false alarms, recall and precision update live, and click any flagged row to see why it was flagged. You can also inject an amount shift to trigger drift. |
+| **Data drift** | The PSI of every feature against the training data, with the moderate (0.1) and major (0.25) levels marked. It refreshes automatically while traffic flows. |
+| **Model** | Test metrics, business cost compared with the default 0.5 threshold and with having no model, the three-model comparison, and the training data and cost assumptions. |
+
+![Scoring a fraudulent transaction, with its SHAP reasons](docs/screenshots/score.png)
+
+![Live monitor streaming in-distribution traffic](docs/screenshots/monitor.png)
+
+<p>
+  <img src="docs/screenshots/drift.png" width="49%" alt="Feature drift (PSI) after streaming traffic">
+  <img src="docs/screenshots/model.png" width="49%" alt="Model metrics, business cost and model comparison">
+</p>
+
+The sample transactions in `app/static/samples.json` come from `scripts/make_samples.py`: 300 rows from the training period and 300 from the held-out test period, with fraud oversampled to 10% so it shows up in a short demo. The dashboard says so on screen. Frauds from the training period were seen during training, so recall on the *Training period* stream is optimistic. Use the *Held-out period* stream for an honest view. That stream also shows the real time-of-day drift described below.
+
+The UI is plain HTML, CSS and JavaScript in `app/static/` with no build step. Charts are small dependency-free SVG.
+
 ## Results
 
 Results come from a chronological 60/20/20 split of the 284,807-transaction ULB dataset, which has a 0.17% fraud rate. The full numbers are in [`reports/model_report.md`](reports/model_report.md).
@@ -85,9 +109,11 @@ curl -s localhost:8000/score -H 'content-type: application/json' -d '{
 
 | Endpoint | |
 |---|---|
-| `POST /score?explain=flagged\|always\|never` | Score one transaction. Reasons are attached to flagged transactions by default. |
-| `POST /score/batch` | Up to 1,000 transactions per request. |
+| `GET /` | The dashboard. |
+| `POST /score?explain=flagged\|always\|never&top_k=3` | Score one transaction. Reasons are attached to flagged transactions by default; `top_k` (1–10) sets how many are returned. |
+| `POST /score/batch` | Up to 1,000 transactions per request. Takes the same `explain` and `top_k` parameters. |
 | `GET /drift` | PSI per feature and for the model score over the recent window. |
+| `POST /drift/reset` | Clear the monitoring window, for example after a retrain or a known traffic change. |
 | `GET /model` | Model name, version, threshold, cost model and test metrics. |
 | `GET /health`, `GET /docs` | Liveness check and OpenAPI UI. |
 

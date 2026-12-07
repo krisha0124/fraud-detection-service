@@ -55,6 +55,10 @@ class DriftMonitor:
         self._rows: deque[dict[str, float]] = deque(maxlen=window)
         self._lock = Lock()
 
+    def reset(self) -> None:
+        with self._lock:
+            self._rows.clear()
+
     def observe(self, features: pd.DataFrame, scores: np.ndarray | None = None) -> None:
         records = features.to_dict(orient="records")
         if scores is not None:

@@ -6,6 +6,8 @@ from typing import Literal
 
 import pandas as pd
 from fastapi import FastAPI, Query, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.schemas import BatchRequest, BatchResult, ScoreResult, Transaction
 from fraud.drift import DriftMonitor
@@ -34,8 +36,16 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Fraud Scoring Service", version="1.0.0", lifespan=lifespan,
               description="Real-time credit card fraud scoring with SHAP explanations and drift monitoring")
 
+STATIC_DIR = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-def _score(request: Request, txs: list[Transaction], explain: Explain) -> list[ScoreResult]:
+
+@app.get("/", include_in_schema=False)
+def ui() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+def _score(request: Request, txs: list[Transaction], explain: Explain, top_k: int = 3) -> list[ScoreResult]:
     model: FraudModel = request.app.state.model
     raw = pd.DataFrame([t.model_dump(include=set(RAW_FEATURES)) for t in txs])[RAW_FEATURES]
     X, probs = model.score(raw)
@@ -45,7 +55,7 @@ def _score(request: Request, txs: list[Transaction], explain: Explain) -> list[S
     to_explain = [i for i in range(len(txs)) if explain == "always" or (explain == "flagged" and flagged[i])]
     reasons: dict[int, list] = {}
     if to_explain:
-        explained = model.explainer.top_reasons(X.iloc[to_explain], raw.iloc[to_explain])
+        explained = model.explainer.top_reasons(X.iloc[to_explain], raw.iloc[to_explain], k=top_k)
         reasons = dict(zip(to_explain, explained))
 
     return [
@@ -68,21 +78,30 @@ def health(request: Request) -> dict:
 @app.get("/model")
 def model_info(request: Request) -> dict:
     m = request.app.state.model.metadata
-    return {k: m[k] for k in ("model_name", "model_version", "trained_at", "threshold", "cost_model", "data", "test")}
+    keys = ("model_name", "model_version", "trained_at", "threshold", "cost_model", "data", "test", "comparison")
+    return {k: m[k] for k in keys if k in m}
 
 
 @app.post("/score", response_model=ScoreResult)
 def score(tx: Transaction, request: Request,
-          explain: Explain = Query("flagged", description="when to attach SHAP reasons")) -> ScoreResult:
-    return _score(request, [tx], explain)[0]
+          explain: Explain = Query("flagged", description="when to attach SHAP reasons"),
+          top_k: int = Query(3, ge=1, le=10, description="number of SHAP reasons")) -> ScoreResult:
+    return _score(request, [tx], explain, top_k)[0]
 
 
 @app.post("/score/batch", response_model=BatchResult)
-def score_batch(body: BatchRequest, request: Request, explain: Explain = Query("flagged")) -> BatchResult:
-    results = _score(request, body.transactions, explain)
+def score_batch(body: BatchRequest, request: Request, explain: Explain = Query("flagged"),
+                top_k: int = Query(3, ge=1, le=10)) -> BatchResult:
+    results = _score(request, body.transactions, explain, top_k)
     return BatchResult(results=results, flagged=sum(r.decision == "flag" for r in results))
 
 
 @app.get("/drift")
 def drift(request: Request) -> dict:
     return request.app.state.drift.report()
+
+
+@app.post("/drift/reset", status_code=204)
+def drift_reset(request: Request) -> None:
+    """Clear the monitoring window, e.g. after a retrain or a known traffic change."""
+    request.app.state.drift.reset()

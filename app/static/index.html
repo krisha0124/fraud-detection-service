@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fraud Scoring Console</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231b64be'/%3E%3Cpath d='M16 6l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V9z' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/base.css">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 32 32"><path d="M16 3l11 4v8c0 7-5 12.5-11 15C10 27.5 5 22 5 15V7z" fill="currentColor"/></svg>
+      </div>
+      <div>Fraud Scoring Console<small>Real-time card fraud decisions with explanations</small></div>
+    </div>
+    <div class="spacer"></div>
+    <span class="badge neutral hide-sm" id="model-badge">Loading model…</span>
+    <a class="btn ghost sm hide-sm" href="/docs" target="_blank" rel="noopener">API docs</a>
+    <button class="btn icon-btn ghost" id="theme-toggle" type="button"></button>
+  </header>
+
+  <main class="page">
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button class="tab" role="tab" data-tab="score" aria-selected="true">Score a transaction</button>
+      <button class="tab" role="tab" data-tab="monitor" aria-selected="false">Live monitor</button>
+      <button class="tab" role="tab" data-tab="drift" aria-selected="false">Data drift</button>
+      <button class="tab" role="tab" data-tab="model" aria-selected="false">Model</button>
+    </nav>
+
+    <!-- ============================== SCORE ============================== -->
+    <section data-panel="score" class="grid cols-2">
+      <form class="card" id="score-form" autocomplete="off">
+        <div class="card-head">
+          <div><h2>Transaction</h2><p class="card-sub">Load a real example from the held-out data, or edit any value</p></div>
+        </div>
+        <div class="row" style="margin-bottom:14px">
+          <button class="btn sm" type="button" id="ex-legit">Legitimate example</button>
+          <button class="btn sm" type="button" id="ex-fraud">Fraud example</button>
+          <button class="btn sm" type="button" id="ex-random">Random sample</button>
+        </div>
+        <div class="grid cols-2" style="gap:12px">
+          <label class="field"><span>Transaction ID</span><input type="text" id="tx-id" maxlength="64" placeholder="optional"></label>
+          <label class="field"><span>Amount (USD)</span><input type="number" id="tx-amount" step="0.01" min="0" required></label>
+        </div>
+        <details class="features" open>
+          <summary>Card-network features <span class="muted small">V1–V28 · anonymised PCA components</span></summary>
+          <div class="feature-grid" id="feature-grid"></div>
+        </details>
+        <div class="hint error" id="score-error" hidden></div>
+        <div class="row" style="margin-top:16px">
+          <button class="btn primary" type="submit" id="score-btn">Score transaction</button>
+          <span class="small muted" id="sample-note"></span>
+        </div>
+      </form>
+
+      <section class="card" id="decision" aria-live="polite">
+        <div class="empty">
+          <strong>No transaction scored yet</strong>
+          Load an example and press <em>Score transaction</em>. You'll get the fraud probability, the decision
+          against the cost-optimal threshold, and the features that drove it.
+        </div>
+      </section>
+    </section>
+
+    <!-- ============================== MONITOR ============================== -->
+    <section data-panel="monitor" hidden>
+      <div class="card controls-card">
+        <div class="row">
+          <label class="field inline"><span>Traffic</span>
+            <select id="sim-source">
+              <option value="train">Training period · in-distribution</option>
+              <option value="test">Later period · held-out</option>
+            </select>
+          </label>
+          <label class="field inline"><span>Speed</span>
+            <select id="sim-speed">
+              <option value="5">5 tx / second</option>
+              <option value="20" selected>20 tx / second</option>
+              <option value="60">60 tx / second</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="sim-shift"> Inject amount shift (×5)</label>
+          <div class="spacer"></div>
+          <button class="btn" type="button" id="sim-reset">Reset</button>
+          <button class="btn primary" type="button" id="sim-toggle">Start stream</button>
+        </div>
+        <p class="small muted" style="margin:10px 0 0" id="sim-note"></p>
+      </div>
+
+      <div class="grid cols-4" style="margin-top:20px">
+        <div class="tile"><div class="tile-label">Transactions scored</div><div class="tile-value" id="t-scored">0</div><div class="tile-note" id="t-rate">—</div></div>
+        <div class="tile"><div class="tile-label">Flagged for review</div><div class="tile-value" id="t-flagged">0</div><div class="tile-note" id="t-flag-rate">—</div></div>
+        <div class="tile"><div class="tile-label">Frauds caught</div><div class="tile-value" id="t-caught">0</div><div class="tile-note" id="t-recall">—</div></div>
+        <div class="tile"><div class="tile-label">False alarms</div><div class="tile-value" id="t-fp">0</div><div class="tile-note" id="t-precision">—</div></div>
+      </div>
+
+      <div class="grid cols-main-side" style="margin-top:20px">
+        <section class="card">
+          <div class="card-head"><div><h2>Decision feed</h2><p class="card-sub">Most recent first · select a flagged row to see why</p></div></div>
+          <div class="table-wrap feed-wrap">
+            <table class="data" id="feed">
+              <thead><tr><th>Time</th><th>ID</th><th class="n">Amount</th><th class="n">Fraud prob.</th><th>Decision</th><th>Actual</th></tr></thead>
+              <tbody><tr><td colspan="6" class="muted">Start the stream to see decisions.</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="card" id="feed-detail">
+          <div class="card-head"><div><h2>Why it was flagged</h2><p class="card-sub">Top SHAP contributions</p></div></div>
+          <div class="empty small">Select a flagged transaction in the feed.</div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ============================== DRIFT ============================== -->
+    <section data-panel="drift" hidden>
+      <div class="card">
+        <div class="card-head">
+          <div><h2>Feature drift</h2><p class="card-sub">Population Stability Index of recent traffic vs. the training data</p></div>
+          <div class="row">
+            <label class="check small"><input type="checkbox" id="drift-auto" checked> Auto-refresh</label>
+            <button class="btn sm" type="button" id="drift-refresh">Refresh</button>
+          </div>
+        </div>
+        <div id="drift-status"></div>
+      </div>
+      <div class="card" style="margin-top:20px">
+        <div class="card-head">
+          <div><h2>Most shifted features</h2><p class="card-sub">Top 15 by PSI · grey bars are stable; lines mark the moderate (0.1) and major (0.25) levels</p></div>
+          <div id="drift-controls"></div>
+        </div>
+        <div id="drift-chart"></div>
+      </div>
+    </section>
+
+    <!-- ============================== MODEL ============================== -->
+    <section data-panel="model" hidden>
+      <div class="grid cols-4" id="model-tiles"></div>
+      <div class="grid cols-2" style="margin-top:20px">
+        <section class="card">
+          <div class="card-head"><div><h2>Business cost on the test set</h2><p class="card-sub">Missed fraud + review and false-alarm costs, by decision rule</p></div><div id="cost-controls"></div></div>
+          <div id="cost-chart"></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><div><h2>Model comparison</h2><p class="card-sub">Selected on validation PR-AUC; accuracy is not used</p></div></div>
+          <div id="comparison"></div>
+        </section>
+      </div>
+      <div class="grid cols-2" style="margin-top:20px">
+        <section class="card">
+          <div class="card-head"><div><h2>Operating points</h2><p class="card-sub">Test set (chronologically last 20% of transactions)</p></div></div>
+          <div id="operating"></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><div><h2>Training data and assumptions</h2></div></div>
+          <dl class="kv" id="model-kv"></dl>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
